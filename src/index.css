@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.clip-active {
+  cursor: crosshair !important;
+}
+
+@keyframes marquee {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.animate-marquee {
+  display: inline-block;
+  white-space: nowrap;
+  animation: marquee 28s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+:root {
+  --pj-utility: #F8FAFC;
+  --pj-surface: #FFFFFF;
+  --pj-canvas: #F4F5F7;
+  --pj-border: #E2E8F0;
+  --pj-accent: #DC2626;
+  --pj-accent-hover: #B91C1C;
+  --pj-ink: #0F172A;
+  --pj-muted: #475569;
+}
+
+body {
+  background-color: var(--pj-canvas);
+  color: var(--pj-ink);
+  overflow-x: hidden;
+}
