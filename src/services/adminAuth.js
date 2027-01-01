@@ -13,11 +13,16 @@ export function setAdminToken(token) {
   }
 }
 
-export async function loginAdmin(password) {
+export async function loginAdmin(password, totp = '') {
+  const cleanTotp = String(totp || '').replace(/\D/g, '').trim();
   const res = await fetch(`${API_BASE_URL}/api/admin/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({
+      password,
+      totp: cleanTotp,
+      otp: cleanTotp,
+    }),
   });
 
   const data = await res.json().catch(() => ({}));

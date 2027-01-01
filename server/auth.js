@@ -48,8 +48,8 @@ export function adminLoginHandler(req, res) {
     return res.status(500).json({ error: 'Server auth is not configured.' });
   }
 
-  const { password, totp, otp } = req.body || {};
-  const code = totp ?? otp;
+  const { password, totp, otp, code: bodyCode, totpCode } = req.body || {};
+  const code = totp ?? otp ?? bodyCode ?? totpCode ?? '';
 
   if (!password || !safeEqual(password, adminPassword)) {
     return res.status(401).json({ error: 'Invalid admin password.' });
@@ -95,4 +95,4 @@ export function requireAdmin(req, res, next) {
   } catch {
     return res.status(401).json({ error: 'Invalid or expired admin token.' });
   }
-}i
+}
