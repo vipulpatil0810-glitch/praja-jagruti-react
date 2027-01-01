@@ -1,7 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   Upload,
   Trash2,
@@ -18,18 +17,34 @@ import {
   X,
   PlusCircle,
   Plus,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { ALL_EDITIONS } from '../data/editionsData';
 import { LATEST_NEWS_DATA } from '../data/latestNewsData';
 import { useEpaper } from '../context/EpaperContext';
+import { epaperApi } from '../services/epaperApi';
+import { getAdminToken, loginAdmin, setAdminToken } from '../services/adminAuth';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url
+).toString();
 
-const ADMIN_PASSWORD = 'praja2026';
+const HD_PDF_SCALE = 3.2;
+const HD_JPEG_QUALITY = 0.95;
+
+const TABS = [
+  { id: 'epaper', label: 'ई-पेपर अपलोड', icon: Upload },
+  { id: 'latest', label: 'ताज्या बातम्या', icon: PlusCircle },
+  { id: 'ticker', label: 'न्यूज टिकर', icon: Newspaper },
+  { id: 'breaking', label: 'ब्रेकिंग न्यूज', icon: Flame },
+  { id: 'settings', label: 'सेटिंग्ज / लोगो', icon: ImageIcon },
+];
 
 export default function AdminUploadPage() {
   const {
     uploadedEditions,
+    archiveEditions,
     uploadHistory,
     clearUploadHistory,
     saveEditionPages,
@@ -43,16 +58,20 @@ export default function AdminUploadPage() {
     adsList,
     selectedDate,
     setSelectedDate,
+    syncStatus,
+    syncError,
   } = useEpaper();
 
-  const [isAuthenticated, setIsAuthenticated] = useState(
-    () => sessionStorage.getItem('dpj_admin_auth') === 'true'
-  );
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(getAdminToken()));
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [totpInput, setTotpInput] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [activeTab, setActiveTab] = useState('epaper');
   const [targetEdition, setTargetEdition] = useState('national');
   const [newHeadline, setNewHeadline] = useState('');
   const [isProcessingPdf, setIsProcessingPdf] = useState(false);
+  const [pdfStatusText, setPdfStatusText] = useState('');
 
   // Bottom News Ticker (खालची बातमी पट्टी) Manual Entry State
   const [tickerTag, setTickerTag] = useState('पुणे');
@@ -94,21 +113,42 @@ export default function AdminUploadPage() {
 
   const navigate = useNavigate();
 
-  const handleLogin = (e) => {
-    e.preventDefault();
-    if (passwordInput === ADMIN_PASSWORD) {
-      sessionStorage.setItem('dpj_admin_auth', 'true');
-      setIsAuthenticated(true);
-      setLoginError('');
-    } else {
-      setLoginError('चुकीचा पासवर्ड! कृपया पुन्हा प्रयत्न करा.');
-    }
-  };
-
   const handleLogout = () => {
+    setAdminToken(null);
     sessionStorage.removeItem('dpj_admin_auth');
     setIsAuthenticated(false);
     setPasswordInput('');
+    setTotpInput('');
+  };
+
+  useEffect(() => {
+    if (syncError && syncError.toLowerCase().includes('session expired')) {
+      handleLogout();
+    }
+  }, [syncError]);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    const cleanTotp = totpInput.replace(/\D/g, '').trim();
+    if (cleanTotp.length !== 6) {
+      setLoginError('Authenticator app मधील ६-अंकी OTP टाका.');
+      return;
+    }
+
+    setIsLoggingIn(true);
+    setLoginError('');
+    try {
+      await loginAdmin(passwordInput, cleanTotp);
+      setIsAuthenticated(true);
+      setPasswordInput('');
+      setTotpInput('');
+    } catch (err) {
+      setAdminToken(null);
+      setIsAuthenticated(false);
+      setLoginError(err?.message || 'चुकीचा पासवर्ड किंवा OTP! कृपया पुन्हा प्रयत्न करा.');
+    } finally {
+      setIsLoggingIn(false);
+    }
   };
 
   if (!isAuthenticated) {
@@ -123,25 +163,49 @@ export default function AdminUploadPage() {
               <Lock className="w-6 h-6" />
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">दैनिक प्रजा जागृती</h2>
-            <p className="text-xs text-slate-500 mt-1">फक्त अधिकृत पब्लिशर (Admin) लॉगिन</p>
+            <p className="text-xs text-slate-500 mt-1">
+              फक्त अधिकृत पब्लिशर (Admin 2FA) लॉगिन
+            </p>
           </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Admin पासवर्ड</label>
-            <input
-              type="password"
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="पासवर्ड टाका..."
-              className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-red-700"
-              required
-            />
-            {loginError && <p className="text-xs text-red-600 font-semibold mt-1.5">{loginError}</p>}
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Admin पासवर्ड</label>
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="पासवर्ड टाका..."
+                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-red-700"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Authenticator OTP (6 digits)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={totpInput}
+                onChange={(e) => setTotpInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="123456"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-mono font-bold tracking-[0.35em] text-center focus:outline-none focus:border-red-700"
+                required
+              />
+            </div>
+            {loginError && (
+              <p className="text-xs text-red-600 font-semibold mt-1">{loginError}</p>
+            )}
           </div>
           <button
             type="submit"
-            className="w-full bg-red-700 hover:bg-red-800 text-white font-bold py-2.5 rounded-lg text-xs transition"
+            disabled={isLoggingIn}
+            className="w-full bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg text-xs transition"
           >
-            स्टुडिओ उघडा (Login)
+            {isLoggingIn ? 'तपासत आहे...' : 'स्टुडिओ उघडा (Login)'}
           </button>
         </form>
       </main>
@@ -156,39 +220,78 @@ export default function AdminUploadPage() {
   );
 
   const handleFilesChange = async (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     if (!files.length) return;
     const firstFile = files[0];
+    const publishDate = selectedDate || '2026-12-18';
+    const archiveKey = `${publishDate}::${targetEdition}`;
+
+    if (archiveEditions?.[archiveKey]?.pages?.length > 0) {
+      const ok = window.confirm(
+        `${publishDate} (${targetEdition}) साठी आधीच अंक उपलब्ध आहे. तो बदलून नवीन अपलोड करायचा आहे का?`
+      );
+      if (!ok) {
+        e.target.value = '';
+        return;
+      }
+    }
 
     if (firstFile.type === 'application/pdf' || firstFile.name.toLowerCase().endsWith('.pdf')) {
       setIsProcessingPdf(true);
+      setPdfStatusText('HD PDF वाचली जात आहे...');
       try {
         const arrayBuffer = await firstFile.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-        const pdfPages = [];
+        const baseTitle = firstFile.name.replace(/\.pdf$/i, '');
+        const rawPages = [];
 
         for (let i = 1; i <= pdf.numPages; i++) {
+          setPdfStatusText(`Ultra-HD पान ${i}/${pdf.numPages} तयार होत आहे...`);
           const page = await pdf.getPage(i);
-          const viewport = page.getViewport({ scale: 3.5 });
+          const viewport = page.getViewport({ scale: HD_PDF_SCALE });
           const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          const ctx = canvas.getContext('2d');
+          canvas.width = Math.max(1, Math.round(viewport.width));
+          canvas.height = Math.max(1, Math.round(viewport.height));
+
+          const ctx = canvas.getContext('2d', { alpha: false });
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport }).promise;
 
-          pdfPages.push({
-            title: `पान ${i} - ${firstFile.name.replace(/\.pdf$/i, '')}`,
-            dataUrl: canvas.toDataURL('image/jpeg', 0.98),
+          rawPages.push({
+            title: `पान ${i} - ${baseTitle}`,
+            dataUrl: canvas.toDataURL('image/jpeg', HD_JPEG_QUALITY),
             hotspots: [],
           });
+
+          canvas.width = 0;
+          canvas.height = 0;
         }
 
-        saveEditionPages(targetEdition, pdfPages, {
+        setPdfStatusText('HD पाने सर्व्हरवर सेव्ह होत आहेत...');
+        const storedPages = await epaperApi.uploadPages(archiveKey, rawPages);
+
+        const syncRes = await saveEditionPages(targetEdition, storedPages, {
           fileName: firstFile.name,
           fileType: 'PDF',
+          publishDate,
         });
+        if (syncRes?.status === 401) {
+          handleLogout();
+          return;
+        }
+
+        setPdfStatusText(`HD पाने सेव्ह झाली (${storedPages.length} पाने).`);
       } catch (err) {
-        alert('PDF वाचताना त्रुटी आली. कृपया दुसरी PDF फाइल वापरून पहा.');
+        if (err?.status === 401) {
+          handleLogout();
+          return;
+        }
+        console.error('PDF upload failed:', err);
+        setPdfStatusText('');
+        alert(`PDF अपलोड करताना त्रुटी आली: ${err?.message || 'कृपया पुन्हा प्रयत्न करा.'}`);
       } finally {
         setIsProcessingPdf(false);
         e.target.value = '';
@@ -196,31 +299,54 @@ export default function AdminUploadPage() {
       return;
     }
 
-    const newPages = await Promise.all(
-      files.map(
-        (file, idx) =>
-          new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = (ev) =>
-              resolve({
-                title: `पान ${idx + 1} - ${file.name.replace(/\.[^/.]+$/, '')}`,
-                dataUrl: ev.target.result,
-                hotspots: [],
-              });
-            reader.readAsDataURL(file);
-          })
-      )
-    );
-    saveEditionPages(targetEdition, newPages, {
-      fileName: files.length === 1 ? firstFile.name : `${files.length} Images (${firstFile.name}...)`,
-      fileType: 'Image',
-    });
-    e.target.value = '';
+    setIsProcessingPdf(true);
+    setPdfStatusText('इमेजेस सर्व्हरवर सेव्ह होत आहेत...');
+    try {
+      const rawPages = await Promise.all(
+        files.map(
+          (file, idx) =>
+            new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onload = (ev) =>
+                resolve({
+                  title: `पान ${idx + 1} - ${file.name.replace(/\.[^/.]+$/, '')}`,
+                  dataUrl: ev.target.result,
+                  hotspots: [],
+                });
+              reader.readAsDataURL(file);
+            })
+        )
+      );
+
+      const storedPages = await epaperApi.uploadPages(archiveKey, rawPages);
+
+      const syncRes = await saveEditionPages(targetEdition, storedPages, {
+        fileName: files.length === 1 ? firstFile.name : `${files.length} Images (${firstFile.name}...)`,
+        fileType: 'Image',
+        publishDate,
+      });
+      if (syncRes?.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      setPdfStatusText(`इमेजेस सेव्ह झाल्या (${storedPages.length} पाने).`);
+    } catch (err) {
+      if (err?.status === 401) {
+        handleLogout();
+        return;
+      }
+      console.error('Image upload failed:', err);
+      setPdfStatusText('');
+      alert(`इमेज अपलोड करताना त्रुटी आली: ${err?.message || 'कृपया पुन्हा प्रयत्न करा.'}`);
+    } finally {
+      setIsProcessingPdf(false);
+      e.target.value = '';
+    }
   };
 
-  // Latest News Image OR PDF Upload
   const handleNewsFileUpload = async (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
@@ -229,16 +355,20 @@ export default function AdminUploadPage() {
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale: 2.0 });
+        const viewport = page.getViewport({ scale: 2.5 });
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
 
-        setNewsImage(canvas.toDataURL('image/jpeg', 0.85));
+        setNewsImage(canvas.toDataURL('image/jpeg', 0.92));
         alert(`PDF "${file.name}" चे पहिले पान प्रीव्ह्यू म्हणून जोडले गेले आहे!`);
-      } catch (err) {
+      } catch {
         alert('PDF वाचताना त्रुटी आली. कृपया दुसरी PDF किंवा फोटो निवडा.');
       } finally {
         setIsProcessingNewsPdf(false);
@@ -444,7 +574,7 @@ export default function AdminUploadPage() {
   };
 
   const handleLogoChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => updateCustomLogo(ev.target.result);
@@ -458,29 +588,36 @@ export default function AdminUploadPage() {
   };
 
   return (
-    <main className="min-h-screen bg-slate-100 py-6 px-4 text-xs">
-      <div className="max-w-5xl mx-auto space-y-5">
+    <main className="min-h-screen bg-slate-100 py-5 px-4 text-xs">
+      <div className="max-w-6xl mx-auto space-y-4">
         {/* Top Bar */}
-        <div className="bg-slate-900 text-white rounded-2xl px-6 py-4 shadow-md flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-slate-900 text-white rounded-2xl px-5 py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-extrabold tracking-wide">
+            <h1 className="text-base font-extrabold tracking-wide">
               दैनिक प्रजा जागृती — Admin Studio
             </h1>
-            <p className="text-xs text-slate-400">
-              HD PDF अपलोड, ताज्या बातम्या पोस्टिंग आणि ब्रेकिंग न्यूज व्यवस्थापन
+            <p className="text-[11px] text-slate-400">
+              JWT + 2FA (TOTP) Protected • Tab-based workspace • TiDB Cloud data safe on history clear
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => navigate(`/reader/${targetEdition}`)}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-2 rounded-lg flex items-center gap-1.5"
+            >
+              <CheckCircle className="w-3.5 h-3.5" />
+              लाईव्ह पहा
+            </button>
             <button
               onClick={() => navigate('/')}
               className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5"
             >
               <Home className="w-3.5 h-3.5" />
-              वेबसाइट पहा
+              वेबसाइट
             </button>
             <button
               onClick={handleLogout}
-              className="bg-red-700 hover:bg-red-600 text-white font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5"
+              className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-2 rounded-lg flex items-center gap-1.5"
             >
               <LogOut className="w-3.5 h-3.5" />
               लॉगआउट
@@ -488,21 +625,37 @@ export default function AdminUploadPage() {
           </div>
         </div>
 
-        {/* Nav Bar */}
-        <div className="flex flex-wrap gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+        {/* Workspace Tabs + Ads Manager */}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex flex-wrap gap-1.5">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3.5 py-2 rounded-lg font-bold flex items-center gap-1.5 transition ${
+                    isActive
+                      ? 'bg-red-700 text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
           <button
-            onClick={() => navigate('/admin')}
-            className="px-4 py-2.5 rounded-lg font-bold flex items-center gap-2 bg-red-700 text-white shadow-sm"
-          >
-            <Newspaper className="w-4 h-4" />
-            ई-पेपर अपलोड व ताज्या बातम्या
-          </button>
-          <button
+            type="button"
             onClick={() => navigate('/admin/ads')}
-            className="px-4 py-2.5 rounded-lg font-bold flex items-center gap-2 text-slate-700 hover:bg-slate-100 transition"
+            className="px-3.5 py-2 rounded-lg font-bold flex items-center gap-1.5 text-slate-700 hover:bg-slate-100 border border-slate-200 transition"
           >
-            <Megaphone className="w-4 h-4 text-red-700" />
-            जाहिरात व्यवस्थापन (Ads Manager) →
+            <Megaphone className="w-3.5 h-3.5 text-red-700" />
+            Ads Manager
             {adsList?.length > 0 && (
               <span className="bg-red-700 text-white px-1.5 py-0.5 rounded-full text-[10px]">
                 {adsList.length}
@@ -511,264 +664,280 @@ export default function AdminUploadPage() {
           </button>
         </div>
 
-        {/* Upload Section */}
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
-            <h2 className="text-sm font-extrabold text-slate-900">वर्तमानपत्र PDF किंवा पाने अपलोड करा</h2>
-            <button
-              onClick={() => navigate(`/reader/${targetEdition}`)}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5"
-            >
-              <CheckCircle className="w-4 h-4" />
-              लाईव्ह पहा
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block font-bold text-slate-700 mb-1.5">आवृत्ती / जिल्हा निवडा</label>
-              <select
-                value={targetEdition}
-                onChange={(e) => setTargetEdition(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 font-bold text-slate-900"
-              >
-                {ALL_EDITIONS.map((ed) => (
-                  <option key={ed.id} value={ed.id}>
-                    {ed.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1.5">प्रकाशन तारीख</label>
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 font-bold text-slate-900"
-              />
-            </div>
-          </div>
-
-          <label className="block border-2 border-dashed border-red-300 bg-red-50/40 hover:bg-red-50 rounded-xl p-6 text-center cursor-pointer transition">
-            <Upload className="w-8 h-8 text-red-700 mx-auto mb-2" />
-            <p className="font-bold text-slate-800 text-sm mb-1">
-              {isProcessingPdf
-                ? 'HD PDF पाने तयार होत आहेत, कृपया थांबा...'
-                : 'संपूर्ण PDF फाइल किंवा इमेजेस अपलोड करण्यासाठी क्लिक करा'}
-            </p>
-            <p className="text-slate-500">PDF (HD Clarity) किंवा JPG / PNG / WebP</p>
-            <input
-              type="file"
-              accept="application/pdf,image/*"
-              multiple
-              onChange={handleFilesChange}
-              disabled={isProcessingPdf}
-              className="hidden"
-            />
-          </label>
-
-          {/* Uploaded Pages Preview + Map Articles Button */}
-          {currentUploadedPages.length > 0 && (
-            <div className="space-y-2.5">
-              <h3 className="font-bold text-slate-800">
-                या आवृत्तीची अपलोड केलेली पाने ({currentUploadedPages.length}):
-              </h3>
-              {currentUploadedPages.map((p, idx) => (
-                <div
-                  key={idx}
-                  className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5"
-                >
-                  <div className="flex items-center gap-3 flex-1 min-w-[200px]">
-                    <img src={p.dataUrl} alt="" className="w-10 h-12 object-cover rounded border" />
-                    <input
-                      type="text"
-                      value={p.title}
-                      onChange={(e) => {
-                        const copy = [...currentUploadedPages];
-                        copy[idx].title = e.target.value;
-                        saveEditionPages(targetEdition, copy);
-                      }}
-                      className="font-bold text-slate-800 bg-white border border-slate-200 rounded px-2.5 py-1.5 w-full max-w-xs"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => setMappingPageIdx(idx)}
-                      className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5"
-                    >
-                      <SquareMousePointer className="w-3.5 h-3.5" />
-                      बातम्या मार्क करा ({p.hotspots?.length || 0})
-                    </button>
-                    <button
-                      onClick={() => {
-                        const copy = currentUploadedPages.filter((_, i) => i !== idx);
-                        saveEditionPages(targetEdition, copy);
-                      }}
-                      className="text-red-600 hover:bg-red-50 p-2 rounded-lg"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Upload History Table with Clear Button */}
-          <div className="border-t border-slate-200 pt-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-extrabold text-slate-900 flex items-center gap-1.5 text-sm">
-                <Clock className="w-4 h-4 text-red-700" />
-                अपलोड हिस्ट्री
-              </h3>
-              {uploadHistory.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (window.confirm('तुम्हाला खात्री आहे की सर्व अपलोड हिस्ट्री साफ करायची आहे?')) {
-                      clearUploadHistory();
-                    }
-                  }}
-                  className="text-red-600 hover:bg-red-50 border border-red-200 font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  हिस्ट्री साफ करा
-                </button>
-              )}
-            </div>
-
-            {uploadHistory.length === 0 ? (
-              <p className="text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-4 text-center">
-                अजून कोणताही अपलोड रेकॉर्ड नाही.
-              </p>
-            ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="py-2.5 px-3">फाइलचे नाव</th>
-                      <th className="py-2.5 px-3">प्रकार</th>
-                      <th className="py-2.5 px-3">आवृत्ती</th>
-                      <th className="py-2.5 px-3">पाने</th>
-                      <th className="py-2.5 px-3">अपलोड वेळ</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {uploadHistory.map((item) => (
-                      <tr key={item.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-bold text-slate-800 flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5 text-red-600" />
-                          {item.fileName}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 font-bold">
-                            {item.fileType}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold">{item.editionName}</td>
-                        <td className="py-2.5 px-3">{item.pageCount}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{item.uploadedAt}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* ताज्या बातम्या पोस्ट करा */}
-          <div className="border-t border-slate-200 pt-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-extrabold text-slate-900 flex items-center gap-1.5 text-sm">
-                <PlusCircle className="w-4 h-4 text-red-700" />
-                ताज्या बातम्या पोस्ट करा
-              </h3>
-              <button
-                type="button"
-                onClick={() => navigate('/latest-news')}
-                className="text-red-700 hover:underline font-bold"
-              >
-                ताज्या बातम्या पेज पहा →
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleAddLatestNews}
-              className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* TAB 1: E-PAPER UPLOAD */}
+        {activeTab === 'epaper' && (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">विभाग / शहर</label>
+                  <label className="block font-bold text-slate-700 mb-1">आवृत्ती / जिल्हा</label>
                   <select
-                    value={newsCategory}
-                    onChange={(e) => setNewsCategory(e.target.value)}
-                    className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 font-bold text-slate-800"
+                    value={targetEdition}
+                    onChange={(e) => setTargetEdition(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 font-bold text-slate-900"
                   >
-                    <option value="राष्ट्रीय">राष्ट्रीय</option>
-                    <option value="राजकारण">राजकारण</option>
-                    <option value="महाराष्ट्र">महाराष्ट्र</option>
-                    <option value="पुणे शहर">पुणे शहर</option>
-                    <option value="मुंबई शहर">मुंबई शहर</option>
-                    <option value="नागपूर">नागपूर</option>
-                    <option value="नाशिक">नाशिक</option>
-                    <option value="कोल्हापूर">कोल्हापूर</option>
-                    <option value="सांगली">सांगली</option>
-                    <option value="सातारा">सातारा</option>
-                    <option value="अकोला">अकोला</option>
-                    <option value="सोलापूर">सोलापूर</option>
-                    <option value="अहिल्यानगर">अहिल्यानगर</option>
-                    <option value="जळगाव">जळगाव</option>
+                    {ALL_EDITIONS.map((ed) => (
+                      <option key={ed.id} value={ed.id}>
+                        {ed.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-bold text-slate-700 mb-1">बातमीची हेडलाइन *</label>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">प्रकाशन तारीख</label>
                   <input
-                    type="text"
-                    value={newsTitle}
-                    onChange={(e) => setNewsTitle(e.target.value)}
-                    placeholder="उदा. पुणे मेट्रोचा नवा टप्पा आजपासून सुरू..."
-                    className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 focus:outline-none focus:border-red-700"
-                    required
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 font-bold text-slate-900"
                   />
                 </div>
               </div>
 
+              <label className="block border-2 border-dashed border-red-300 bg-red-50/40 hover:bg-red-50 rounded-xl p-5 text-center cursor-pointer transition">
+                <Upload className="w-7 h-7 text-red-700 mx-auto mb-1.5" />
+                <p className="font-bold text-slate-800 text-sm">
+                  {isProcessingPdf
+                    ? pdfStatusText || 'HD PDF पाने तयार होत आहेत...'
+                    : 'संपूर्ण PDF फाइल किंवा इमेजेस अपलोड करण्यासाठी क्लिक करा'}
+                </p>
+                <p className="text-slate-500 mt-0.5">PDF (Ultra-HD) किंवा JPG / PNG / WebP</p>
+                <input
+                  type="file"
+                  accept="application/pdf,image/*"
+                  multiple
+                  onChange={handleFilesChange}
+                  disabled={isProcessingPdf}
+                  className="hidden"
+                />
+              </label>
+
+              {(pdfStatusText || syncStatus || syncError) && (
+                <div className="flex flex-wrap items-center gap-4 text-[11px] font-semibold">
+                  {pdfStatusText && <span className="text-slate-700">{pdfStatusText}</span>}
+                  {syncStatus && <span className="text-emerald-700">{syncStatus}</span>}
+                  {syncError && <span className="text-red-600">{syncError}</span>}
+                </div>
+              )}
+            </div>
+
+            {/* Compact 3-Column Pages Grid */}
+            {currentUploadedPages.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-slate-900 text-sm">
+                    अपलोड केलेली पाने ({currentUploadedPages.length})
+                  </h3>
+                  <span className="text-slate-500 font-semibold">Grid View</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {currentUploadedPages.map((p, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={p.dataUrl}
+                          alt={p.title}
+                          className="w-12 h-16 object-cover rounded border shrink-0 bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={p.title}
+                          onChange={(e) => {
+                            const copy = [...currentUploadedPages];
+                            copy[idx] = { ...copy[idx], title: e.target.value };
+                            saveEditionPages(targetEdition, copy, { publishDate: selectedDate });
+                          }}
+                          className="font-bold text-slate-800 bg-white border border-slate-200 rounded px-2 py-1.5 w-full text-xs"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setMappingPageIdx(idx)}
+                          className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold px-2.5 py-1.5 rounded-lg flex items-center justify-center gap-1"
+                        >
+                          <SquareMousePointer className="w-3.5 h-3.5" />
+                          मार्क ({p.hotspots?.length || 0})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const copy = currentUploadedPages.filter((_, i) => i !== idx);
+                            saveEditionPages(targetEdition, copy, { publishDate: selectedDate });
+                          }}
+                          className="text-red-600 hover:bg-red-50 border border-red-200 p-1.5 rounded-lg"
+                          title="Delete page"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Compact Scrollable Upload History */}
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-extrabold text-slate-900 flex items-center gap-1.5 text-sm">
+                    <Clock className="w-4 h-4 text-red-700" />
+                    अपलोड हिस्ट्री
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    हिस्ट्री साफ केल्याने TiDB Cloud मधील पेपर डिलीट होत नाही.
+                  </p>
+                </div>
+                {uploadHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('सर्व अपलोड हिस्ट्री साफ करायची आहे? (TiDB डेटा सुरक्षित राहील)')) {
+                        clearUploadHistory();
+                      }
+                    }}
+                    className="text-red-600 hover:bg-red-50 border border-red-200 font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    हिस्ट्री साफ करा
+                  </button>
+                )}
+              </div>
+
+              {uploadHistory.length === 0 ? (
+                <p className="text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-4 text-center">
+                  अजून कोणताही अपलोड रेकॉर्ड नाही.
+                </p>
+              ) : (
+                <div className="overflow-auto max-h-56 border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                      <tr>
+                        <th className="py-2 px-3">फाइल</th>
+                        <th className="py-2 px-3">प्रकार</th>
+                        <th className="py-2 px-3">आवृत्ती</th>
+                        <th className="py-2 px-3">पाने</th>
+                        <th className="py-2 px-3">वेळ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {uploadHistory.map((item) => (
+                        <tr key={item.id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-bold text-slate-800 flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                            <span className="truncate max-w-[220px]">{item.fileName}</span>
+                          </td>
+                          <td className="py-2 px-3">
+                            <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 font-bold">
+                              {item.fileType}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 font-semibold">{item.editionName}</td>
+                          <td className="py-2 px-3">{item.pageCount}</td>
+                          <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{item.uploadedAt}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: LATEST NEWS (2-Column Split) */}
+        {activeTab === 'latest' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <form
+              onSubmit={handleAddLatestNews}
+              className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-slate-900 text-sm">ताज्या बातम्या पोस्ट करा</h3>
+                <button
+                  type="button"
+                  onClick={() => navigate('/latest-news')}
+                  className="text-red-700 hover:underline font-bold"
+                >
+                  पेज पहा →
+                </button>
+              </div>
+
               <div>
-                <label className="block font-bold text-slate-700 mb-1">थोडक्यात माहिती (Summary) *</label>
+                <label className="block font-bold text-slate-700 mb-1">विभाग / शहर</label>
+                <select
+                  value={newsCategory}
+                  onChange={(e) => setNewsCategory(e.target.value)}
+                  className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 font-bold text-slate-800"
+                >
+                  <option value="राष्ट्रीय">राष्ट्रीय</option>
+                  <option value="राजकारण">राजकारण</option>
+                  <option value="महाराष्ट्र">महाराष्ट्र</option>
+                  <option value="पुणे शहर">पुणे शहर</option>
+                  <option value="मुंबई शहर">मुंबई शहर</option>
+                  <option value="नागपूर">नागपूर</option>
+                  <option value="नाशिक">नाशिक</option>
+                  <option value="कोल्हापूर">कोल्हापूर</option>
+                  <option value="सांगली">सांगली</option>
+                  <option value="सातारा">सातारा</option>
+                  <option value="अकोला">अकोला</option>
+                  <option value="सोलापूर">सोलापूर</option>
+                  <option value="अहिल्यानगर">अहिल्यानगर</option>
+                  <option value="जळगाव">जळगाव</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">हेडलाइन *</label>
                 <input
                   type="text"
-                  value={newsSummary}
-                  onChange={(e) => setNewsSummary(e.target.value)}
-                  placeholder="१-२ ओळींत बातमीचा सारांश लिहा..."
-                  className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 focus:outline-none focus:border-red-700"
+                  value={newsTitle}
+                  onChange={(e) => setNewsTitle(e.target.value)}
+                  placeholder="उदा. पुणे मेट्रोचा नवा टप्पा..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2"
                   required
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  सविस्तर बातमी (ऐच्छिक - प्रत्येक परिच्छेद नवीन ओळीवर लिहा)
-                </label>
+                <label className="block font-bold text-slate-700 mb-1">सारांश *</label>
+                <input
+                  type="text"
+                  value={newsSummary}
+                  onChange={(e) => setNewsSummary(e.target.value)}
+                  placeholder="१-२ ओळींत माहिती..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">सविस्तर बातमी</label>
                 <textarea
                   rows={3}
                   value={newsContent}
                   onChange={(e) => setNewsContent(e.target.value)}
-                  placeholder="पूर्ण बातमी येथे लिहा..."
-                  className="w-full border border-slate-300 bg-white rounded-lg px-3 py-2 focus:outline-none focus:border-red-700"
+                  placeholder="प्रत्येक परिच्छेद नवीन ओळीवर..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  type="text"
-                  value={newsImage}
-                  onChange={(e) => setNewsImage(e.target.value)}
-                  placeholder="फोटो लिंक (URL) टाका किंवा बाजूने फोटो / PDF अपलोड करा..."
-                  className="flex-1 min-w-[200px] border border-slate-300 bg-white rounded-lg px-3 py-2 focus:outline-none focus:border-red-700"
-                />
-                <label className="bg-white border border-slate-300 hover:bg-slate-100 font-bold text-slate-700 px-3.5 py-2 rounded-lg cursor-pointer">
-                  {isProcessingNewsPdf ? 'PDF वाचत आहे...' : 'फोटो / PDF निवडा'}
+              <input
+                type="text"
+                value={newsImage}
+                onChange={(e) => setNewsImage(e.target.value)}
+                placeholder="फोटो URL..."
+                className="w-full border border-slate-300 rounded-lg px-3 py-2"
+              />
+
+              <div className="flex items-center gap-2">
+                <label className="flex-1 bg-slate-100 border border-slate-300 hover:bg-slate-200 font-bold text-slate-700 px-3 py-2 rounded-lg text-center cursor-pointer">
+                  {isProcessingNewsPdf ? 'PDF वाचत आहे...' : 'फोटो / PDF'}
                   <input
                     type="file"
                     accept="image/*,application/pdf"
@@ -779,197 +948,193 @@ export default function AdminUploadPage() {
                 </label>
                 <button
                   type="submit"
-                  className="bg-red-700 hover:bg-red-800 text-white font-bold px-5 py-2 rounded-lg shrink-0"
+                  className="flex-1 bg-red-700 hover:bg-red-800 text-white font-bold px-4 py-2 rounded-lg"
                 >
-                  बातमी पोस्ट करा
+                  पोस्ट करा
                 </button>
               </div>
             </form>
 
-            {(liveNewsList.length > 0 || visibleDefaultNews.length > 0) && (
-              <div className="space-y-2">
-                <h4 className="font-bold text-slate-700">
-                  सर्व ताज्या बातम्या ({liveNewsList.length + visibleDefaultNews.length}):
-                </h4>
-                {liveNewsList.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg p-2.5"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img src={item.image} alt="" className="w-12 h-9 object-cover rounded border shrink-0" />
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-800 truncate">
-                          <span className="text-red-700 mr-1">[{item.category}]</span>
-                          {item.title}
-                        </p>
-                        <p className="text-[11px] text-slate-400">{item.date} • Live Post</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteLiveNews(item.id)}
-                      className="text-red-600 hover:bg-red-50 p-1.5 rounded shrink-0"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-2.5 max-h-[70vh] overflow-y-auto">
+              <h4 className="font-extrabold text-slate-800 text-sm">
+                सर्व ताज्या बातम्या ({liveNewsList.length + visibleDefaultNews.length})
+              </h4>
 
-                {visibleDefaultNews.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg p-2.5"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img src={item.image} alt="" className="w-12 h-9 object-cover rounded border shrink-0" />
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-800 truncate">
-                          <span className="text-red-700 mr-1">[{item.category}]</span>
-                          {item.title}
-                        </p>
-                        <p className="text-[11px] text-slate-400">{item.date} • Default</p>
-                      </div>
+              {liveNewsList.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg p-2.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img src={item.image} alt="" className="w-12 h-9 object-cover rounded border shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 truncate">
+                        <span className="text-red-700 mr-1">[{item.category}]</span>
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] text-slate-400">{item.date} • Live</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleHideDefaultNews(item.id)}
-                      className="text-red-600 hover:bg-red-50 p-1.5 rounded shrink-0"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteLiveNews(item.id)}
+                    className="text-red-600 hover:bg-red-50 p-1.5 rounded shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
 
-          {/* Bottom News Ticker Manager (खालची बातमी पट्टी) */}
-          <div className="border-t border-slate-200 pt-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-slate-900 flex items-center gap-1.5 text-sm">
-                <Newspaper className="w-4 h-4 text-red-700" />
-                खालची बातमी पट्टी (Bottom News Ticker)
-              </h3>
-              <span className="text-slate-500 font-semibold">{tickerNews.length} बातम्या</span>
+              {visibleDefaultNews.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg p-2.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img src={item.image} alt="" className="w-12 h-9 object-cover rounded border shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 truncate">
+                        <span className="text-red-700 mr-1">[{item.category}]</span>
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] text-slate-400">{item.date} • Default</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleHideDefaultNews(item.id)}
+                    className="text-red-600 hover:bg-red-50 p-1.5 rounded shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
             </div>
+          </div>
+        )}
 
+        {/* TAB 3: TICKER NEWS (2-Column Split) */}
+        {activeTab === 'ticker' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             <form
               onSubmit={handleAddTickerNews}
-              className="grid grid-cols-1 md:grid-cols-12 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3"
+              className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3"
             >
-              <input
-                type="text"
-                value={tickerTag}
-                onChange={(e) => setTickerTag(e.target.value)}
-                placeholder="टॅग (उदा. पुणे)"
-                className="md:col-span-2 border border-slate-300 bg-white rounded-lg px-2.5 py-2 font-semibold"
-              />
+              <h3 className="font-extrabold text-slate-900 text-sm">
+                खालची बातमी पट्टी (Bottom Ticker)
+              </h3>
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={tickerTag}
+                  onChange={(e) => setTickerTag(e.target.value)}
+                  placeholder="टॅग (उदा. पुणे)"
+                  className="border border-slate-300 rounded-lg px-3 py-2 font-semibold"
+                />
+                <select
+                  value={tickerEditionId}
+                  onChange={(e) => setTickerEditionId(e.target.value)}
+                  className="border border-slate-300 rounded-lg px-2.5 py-2 font-semibold"
+                >
+                  {ALL_EDITIONS.map((ed) => (
+                    <option key={ed.id} value={ed.id}>
+                      {ed.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <input
                 type="text"
                 value={tickerTitle}
                 onChange={(e) => setTickerTitle(e.target.value)}
-                placeholder="खालच्या पट्टीसाठी बातमीची मथळा लिहा..."
-                className="md:col-span-5 border border-slate-300 bg-white rounded-lg px-3 py-2 font-semibold"
+                placeholder="बातमीची मथळा..."
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 font-semibold"
                 required
               />
-              <select
-                value={tickerEditionId}
-                onChange={(e) => setTickerEditionId(e.target.value)}
-                className="md:col-span-2 border border-slate-300 bg-white rounded-lg px-2 py-2 font-semibold"
-              >
-                {ALL_EDITIONS.map((ed) => (
-                  <option key={ed.id} value={ed.id}>
-                    {ed.name}
-                  </option>
-                ))}
-              </select>
-              <label className="md:col-span-2 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-2 font-bold text-slate-700 text-center cursor-pointer truncate">
-                {tickerImageUrl ? 'फोटो निवडला ✓' : 'फोटो (Optional)'}
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleTickerImageFile}
-                  className="hidden"
-                />
-              </label>
-              <button
-                type="submit"
-                className="md:col-span-1 bg-red-700 hover:bg-red-800 text-white font-bold rounded-lg px-3 py-2 flex items-center justify-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add
-              </button>
               <input
                 type="text"
                 value={tickerDetails}
                 onChange={(e) => setTickerDetails(e.target.value)}
-                placeholder="थोडक्यात माहिती / तपशील (ऐच्छिक)..."
-                className="md:col-span-12 border border-slate-300 bg-white rounded-lg px-3 py-2 font-medium"
+                placeholder="तपशील (ऐच्छिक)..."
+                className="w-full border border-slate-300 rounded-lg px-3 py-2"
               />
+              <div className="flex items-center gap-2">
+                <label className="flex-1 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg px-3 py-2 font-bold text-slate-700 text-center cursor-pointer truncate">
+                  {tickerImageUrl ? 'फोटो निवडला ✓' : 'फोटो (Optional)'}
+                  <input type="file" accept="image/*" onChange={handleTickerImageFile} className="hidden" />
+                </label>
+                <button
+                  type="submit"
+                  className="bg-red-700 hover:bg-red-800 text-white font-bold rounded-lg px-4 py-2 flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add
+                </button>
+              </div>
             </form>
 
-            {tickerNews.length > 0 && (
-              <div className="space-y-1.5">
-                {tickerNews.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {item.imageUrl && (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.title}
-                          className="w-10 h-10 object-cover object-top rounded border shrink-0"
-                        />
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-2 max-h-[65vh] overflow-y-auto">
+              <h4 className="font-extrabold text-slate-800 text-sm">
+                सेव्ह केलेल्या टिकर बातम्या ({tickerNews.length})
+              </h4>
+              {tickerNews.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {item.imageUrl && (
+                      <img
+                        src={item.imageUrl}
+                        alt={item.title}
+                        className="w-10 h-10 object-cover object-top rounded border shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <span className="text-red-700 font-bold mr-1.5">[{item.tag}]</span>
+                      <span className="font-semibold text-slate-800">{item.title}</span>
+                      {item.details && (
+                        <p className="text-[11px] text-slate-500 truncate">{item.details}</p>
                       )}
-                      <div className="min-w-0">
-                        <span className="text-red-700 font-bold mr-1.5">[{item.tag}]</span>
-                        <span className="font-semibold text-slate-800">{item.title}</span>
-                        {item.details && (
-                          <p className="text-[11px] text-slate-500 truncate">{item.details}</p>
-                        )}
-                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTickerNews(item.id)}
-                      className="text-red-600 hover:bg-red-50 p-1 rounded shrink-0"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
-                ))}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTickerNews(item.id)}
+                    className="text-red-600 hover:bg-red-50 p-1 rounded shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
+        )}
 
-          {/* Breaking News Manager */}
-          <div className="border-t border-slate-200 pt-5 space-y-3">
+        {/* TAB 4: BREAKING NEWS */}
+        {activeTab === 'breaking' && (
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
             <h3 className="font-extrabold text-red-700 flex items-center gap-1.5 text-sm">
               <Flame className="w-4 h-4" />
-              ब्रेकिंग न्यूज टिकर अपडेट करा
+              ब्रेकिंग न्यूज टिकर
             </h3>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={newHeadline}
                 onChange={(e) => setNewHeadline(e.target.value)}
-                placeholder="नवीन ब्रेकिंग हेडलाइन येथे लिहा..."
-                className="flex-1 border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-red-700"
+                placeholder="नवीन ब्रेकिंग हेडलाइन..."
+                className="flex-1 border border-slate-300 rounded-lg px-3 py-2"
               />
               <button
+                type="button"
                 onClick={handleAddBreakingNews}
                 className="bg-red-700 hover:bg-red-800 text-white font-bold px-4 py-2 rounded-lg shrink-0"
               >
                 जोडा (Add)
               </button>
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 max-h-[60vh] overflow-y-auto">
               {breakingNews.map((item, idx) => (
                 <div
                   key={idx}
@@ -977,6 +1142,7 @@ export default function AdminUploadPage() {
                 >
                   <span className="font-semibold text-slate-800">{item}</span>
                   <button
+                    type="button"
                     onClick={() => updateBreakingNews(breakingNews.filter((_, i) => i !== idx))}
                     className="text-red-600 hover:bg-red-50 p-1 rounded"
                   >
@@ -986,11 +1152,13 @@ export default function AdminUploadPage() {
               ))}
             </div>
           </div>
+        )}
 
-          {/* Logo Reset */}
-          <div className="border-t border-slate-200 pt-5 flex flex-wrap items-center justify-between gap-3">
+        {/* TAB 5: SETTINGS / LOGO */}
+        {activeTab === 'settings' && (
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <p className="font-bold text-slate-800">दैनिक प्रजा जागृती लोगो बदला / रीसेट करा</p>
+              <p className="font-bold text-slate-800 text-sm">दैनिक प्रजा जागृती लोगो</p>
               <p className="text-slate-500">नवीन लोगो अपलोड करा किंवा डिफॉल्ट लोगोवर परत या</p>
             </div>
             <div className="flex items-center gap-2">
@@ -1000,6 +1168,7 @@ export default function AdminUploadPage() {
               </label>
               {customLogo !== '/praja-jagruti-logo.jpg' && (
                 <button
+                  type="button"
                   onClick={() => updateCustomLogo(null)}
                   className="px-3 py-2 text-red-600 hover:bg-red-50 font-semibold rounded-lg"
                 >
@@ -1008,7 +1177,7 @@ export default function AdminUploadPage() {
               )}
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Hotspot Mapping Modal */}
@@ -1034,6 +1203,7 @@ export default function AdminUploadPage() {
                   </button>
                 )}
                 <button
+                  type="button"
                   onClick={() => setMappingPageIdx(null)}
                   className="bg-red-700 hover:bg-red-600 px-3 py-1.5 rounded-lg font-bold flex items-center gap-1"
                 >
@@ -1072,6 +1242,7 @@ export default function AdminUploadPage() {
                       {spot.title}
                     </span>
                     <button
+                      type="button"
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();

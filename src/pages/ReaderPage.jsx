@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as editionsData from '../data/editionsData';
 import { useEpaper } from '../context/EpaperContext';
+import { getAdsForSlot } from '../components/AdSlot';
 
 const EDITION_OPTIONS = editionsData.READER_EDITIONS || editionsData.ALL_EDITIONS || [];
 
@@ -45,14 +46,14 @@ export default function ReaderPage() {
 
   const currentPage = pages[pageIdx] || pages[0];
   const currentEdition = (editionsData.ALL_EDITIONS || []).find((e) => e.id === editionId);
+  const epaperName = currentEdition?.name || 'ई-पेपर';
   const hotspots = currentPage?.hotspots || [];
 
-  const activeAds = adsList.filter((ad) => ad.status === 'Active' && ad.mediaUrl);
-  const topBannerAds = activeAds.filter((ad) => ad.placement === 'Top Banner');
-  const rightSidebarAds = activeAds.filter(
-    (ad) => !ad.placement || ad.placement === 'Right Sidebar'
-  );
-  const articlePopupAds = activeAds.filter((ad) => ad.placement === 'Article View');
+  const topBannerAds = getAdsForSlot(adsList, 'top');
+  const bottomBannerAds = getAdsForSlot(adsList, 'bottom');
+  const leftSidebarAds = getAdsForSlot(adsList, 'left');
+  const rightSidebarAds = getAdsForSlot(adsList, 'right');
+  const articlePopupAds = getAdsForSlot(adsList, 'article');
 
   useEffect(() => {
     const pageParam = Number(searchParams.get('page'));
@@ -65,12 +66,23 @@ export default function ReaderPage() {
 
   const renderAdMedia = (ad, maxHeightClass = 'max-h-60') => {
     if (ad.adType === 'Video') {
-      return <video src={ad.mediaUrl} controls autoPlay muted loop className={`w-full ${maxHeightClass} rounded`} />;
+      return (
+        <video
+          src={ad.mediaUrl}
+          controls
+          autoPlay
+          muted
+          loop
+          playsInline
+          className={`w-full ${maxHeightClass} object-contain rounded-lg bg-slate-900`}
+        />
+      );
     }
     if (ad.adType === 'Audio') {
       return (
-        <div className="bg-[#F4F5F7] p-2 rounded border border-slate-200">
-          <audio src={ad.mediaUrl} controls className="w-full h-8" />
+        <div className="bg-white p-2 rounded-lg border border-slate-200 flex items-center justify-between gap-2">
+          <span className="text-xs font-bold text-slate-800 truncate">Audio Ad</span>
+          <audio src={ad.mediaUrl} controls className="max-w-[220px] h-8" />
         </div>
       );
     }
@@ -78,32 +90,44 @@ export default function ReaderPage() {
       <img
         src={ad.mediaUrl}
         alt="जाहिरात"
-        className={`w-full ${maxHeightClass} object-contain rounded mx-auto`}
+        className={`w-auto max-w-full ${maxHeightClass} object-contain rounded-lg mx-auto block`}
       />
     );
   };
 
-  const renderCropCard = (cropX, cropY, cropW, cropH, titleText) => {
+  const renderCropCard = (cropX, cropY, cropW, cropH, titleText, fallbackSrc) => {
     const img = imgRef.current;
-    if (!img || !img.naturalWidth) return;
+    if (!img || !img.naturalWidth) {
+      setPopupTitle(titleText);
+      setClippedImage(fallbackSrc || null);
+      return;
+    }
 
     const x = Math.max(0, cropX);
     const y = Math.max(0, cropY);
     const width = Math.min(cropW, img.naturalWidth - x);
     const height = Math.min(cropH, img.naturalHeight - y);
 
-    if (width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0) {
+      setPopupTitle(titleText);
+      setClippedImage(fallbackSrc || null);
+      return;
+    }
 
     const padding = 24;
-    const headerHeight = 72;
-    const footerHeight = 42;
+    const headerHeight = 82;
+    const footerHeight = 20;
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(width) + padding * 2;
     canvas.height = Math.round(height) + headerHeight + footerHeight;
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      setPopupTitle(titleText);
+      setClippedImage(fallbackSrc || null);
+      return;
+    }
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -112,53 +136,80 @@ export default function ReaderPage() {
       ctx.fillStyle = '#DC2626';
       ctx.fillRect(padding, headerHeight - 4, width, 3);
 
-      ctx.drawImage(img, x, y, width, height, padding, headerHeight + 6, width, height);
+      try {
+        ctx.drawImage(
+          img,
+          x,
+          y,
+          width,
+          height,
+          padding,
+          headerHeight + 6,
+          width,
+          height
+        );
+      } catch {
+        setPopupTitle(titleText);
+        setClippedImage(fallbackSrc || null);
+        return;
+      }
 
-      const footerY = headerHeight + height + 14;
-      ctx.fillStyle = '#E2E8F0';
-      ctx.fillRect(padding, footerY, width, 1);
+      setPopupTitle(titleText);
 
+      try {
+        setClippedImage(canvas.toDataURL('image/png'));
+      } catch {
+        setClippedImage(fallbackSrc || null);
+      }
+    };
+
+    const drawEpaperSubtitle = () => {
       ctx.fillStyle = '#475569';
       ctx.font = 'bold 13px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(
-        `${currentEdition?.name || 'दैनिक प्रजा जागृती'} | पान ${pageIdx + 1} | ${selectedDate}`,
-        canvas.width / 2,
-        footerY + 20
-      );
-
-      setPopupTitle(titleText);
-      setClippedImage(canvas.toDataURL('image/png'));
+      ctx.fillText(epaperName, canvas.width / 2, 68);
     };
 
     const logo = new Image();
+    logo.crossOrigin = 'anonymous';
     logo.onload = () => {
-      const logoHeight = 44;
+      const logoHeight = 40;
       const logoWidth = (logo.width / logo.height) * logoHeight;
-      ctx.drawImage(logo, (canvas.width - logoWidth) / 2, 12, logoWidth, logoHeight);
+      ctx.drawImage(logo, (canvas.width - logoWidth) / 2, 10, logoWidth, logoHeight);
+      drawEpaperSubtitle();
       finishDraw();
     };
     logo.onerror = () => {
       ctx.fillStyle = '#DC2626';
-      ctx.font = 'bold 28px serif';
+      ctx.font = 'bold 26px serif';
       ctx.textAlign = 'center';
-      ctx.fillText('दैनिक प्रजा जागृती', canvas.width / 2, 46);
+      ctx.fillText('दैनिक प्रजा जागृती', canvas.width / 2, 42);
+      drawEpaperSubtitle();
       finishDraw();
     };
     logo.src = customLogo || '/praja-jagruti-logo.jpg';
   };
 
   const openHotspot = (spot) => {
-    const img = imgRef.current;
-    if (!img || !img.complete || !img.naturalWidth) return;
     setActiveSpotId(spot.id);
     setCopied(false);
+
+    const img = imgRef.current;
+    const fallbackSrc = currentPage?.dataUrl || null;
+
+    if (!img || !img.complete || !img.naturalWidth) {
+      setPopupTitle(spot.title || 'निवडलेली बातमी');
+      setClippedImage(fallbackSrc);
+      return;
+    }
+
     renderCropCard(
       (Number(spot.left) / 100) * img.naturalWidth,
       (Number(spot.top) / 100) * img.naturalHeight,
       (Number(spot.width) / 100) * img.naturalWidth,
       (Number(spot.height) / 100) * img.naturalHeight,
-      spot.title || 'निवडलेली बातमी'
+      spot.title || 'निवडलेली बातमी',
+      fallbackSrc
     );
   };
 
@@ -212,18 +263,19 @@ export default function ReaderPage() {
     }
   };
 
-  const whatsappText = `${popupTitle} — ${currentEdition?.name || 'दैनिक प्रजा जागृती'} (पान ${
-    pageIdx + 1
-  }, ${selectedDate}) ${window.location.href}`;
+  const whatsappText = `${popupTitle} — ${epaperName} ${window.location.href}`;
 
   if (clippedImage) {
     return (
       <section className="fixed inset-0 z-50 bg-[#F4F5F7] flex flex-col overflow-hidden">
         <div className="bg-white border-b border-slate-200 py-2.5 px-4 flex items-center justify-center relative shadow-sm">
-          <div className="text-center">
-            <span className="font-serif text-2xl sm:text-3xl font-black text-[#DC2626] tracking-tight">
+          <div className="text-center leading-tight">
+            <div className="font-serif text-2xl sm:text-3xl font-black text-[#DC2626] tracking-tight">
               प्रजा जागृती
-            </span>
+            </div>
+            <div className="text-xs font-bold text-slate-700 mt-0.5">
+              {epaperName}
+            </div>
           </div>
           <button
             onClick={() => setClippedImage(null)}
@@ -277,7 +329,7 @@ export default function ReaderPage() {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-6">
           <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-9 flex flex-col items-center gap-5 min-w-0">
               <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-3 sm:p-5 max-w-4xl w-fit mx-auto overflow-hidden">
@@ -289,9 +341,20 @@ export default function ReaderPage() {
               </div>
 
               {articlePopupAds.length > 0 && (
-                <div className="max-w-xl w-full bg-white border border-slate-200 rounded-lg p-3 text-center">
-                  <p className="text-[10px] font-medium text-slate-400 mb-1.5">जाहिरात</p>
-                  {renderAdMedia(articlePopupAds[0], 'max-h-36')}
+                <div className="max-w-xl w-full space-y-2">
+                  {articlePopupAds.map((ad) => (
+                    <div
+                      key={ad.id}
+                      className="bg-white border border-slate-200 rounded-xl p-3 text-center shadow-sm"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1.5">
+                        <span className="font-bold uppercase tracking-wider">जाहिरात</span>
+                      </div>
+                      <div className="bg-slate-50/70 rounded-lg p-1.5">
+                        {renderAdMedia(ad, 'max-h-40')}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -328,7 +391,7 @@ export default function ReaderPage() {
   return (
     <section className="flex-1 flex flex-col bg-[#F4F5F7] min-h-0">
       {/* Top Toolbar */}
-      <div className="bg-white border-b border-slate-200 text-slate-800 px-3 sm:px-4 py-2 shadow-sm sticky top-0 z-30">
+      <div className="bg-white border-b border-slate-200 text-slate-800 px-3 sm:px-4 py-2 shadow-sm relative z-20">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <button
@@ -338,7 +401,7 @@ export default function ReaderPage() {
               ← होम
             </button>
 
-            <div className="flex items-center gap-1 overflow-x-auto min-w-0 py-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 py-0.5">
               {pages.map((_, idx) => (
                 <button
                   key={idx}
@@ -415,44 +478,73 @@ export default function ReaderPage() {
 
       {/* Top Banner Ad Slot */}
       {topBannerAds.length > 0 && (
-        <div className="max-w-5xl w-full mx-auto px-3 pt-2.5">
-          <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-center">
-            <p className="text-[10px] font-medium text-slate-400 mb-1">जाहिरात</p>
-            {renderAdMedia(topBannerAds[0], 'max-h-24')}
-          </div>
+        <div className="max-w-7xl w-full mx-auto px-3 sm:px-4 pt-3 space-y-2">
+          {topBannerAds.map((ad) => (
+            <div
+              key={ad.id}
+              className="bg-white border border-slate-200 rounded-xl px-4 py-2 text-center shadow-sm"
+            >
+              <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                <span className="font-bold uppercase tracking-wider">जाहिरात</span>
+              </div>
+              <div className="bg-slate-50/70 rounded-lg py-1 px-2">
+                {renderAdMedia(ad, 'max-h-32')}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
       {/* 3-Column Reader Area */}
-      <div className="flex-1 flex overflow-hidden max-w-7xl w-full mx-auto relative">
-        <aside className="hidden md:block w-32 bg-white border-r border-slate-200 overflow-y-auto p-2.5 space-y-2.5 shrink-0">
-          {pages.map((p, idx) => (
-            <div
-              key={idx}
-              onClick={() => {
-                setPageIdx(idx);
-                setZoom(1);
-              }}
-              className={`cursor-pointer rounded-lg p-1.5 border-2 transition ${
-                idx === pageIdx
-                  ? 'border-[#DC2626] bg-red-50/60'
-                  : 'border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              <img
-                src={p.dataUrl}
-                alt={p.title}
-                loading="lazy"
-                className="w-full h-24 object-cover object-top rounded"
-              />
-              <p className="text-[10px] font-bold text-center mt-1 truncate text-slate-700">
-                पान {idx + 1}
-              </p>
+      <div className="flex-1 flex flex-col md:flex-row max-w-7xl w-full mx-auto relative overflow-visible">
+        <aside className="hidden md:flex flex-col w-36 bg-white border-r border-slate-200 p-2.5 gap-3 shrink-0">
+          <div className="space-y-2.5 overflow-y-auto no-scrollbar pr-0.5 shrink-0">
+            {pages.map((p, idx) => (
+              <div
+                key={idx}
+                onClick={() => {
+                  setPageIdx(idx);
+                  setZoom(1);
+                }}
+                className={`cursor-pointer rounded-lg p-1.5 border-2 transition ${
+                  idx === pageIdx
+                    ? 'border-[#DC2626] bg-red-50/60'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <img
+                  src={p.dataUrl}
+                  alt={p.title}
+                  loading="lazy"
+                  className="w-full aspect-[3/4] object-cover object-top rounded border border-slate-100"
+                />
+                <p className="text-[10px] font-bold text-center mt-1 truncate text-slate-700">
+                  पान {idx + 1}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {leftSidebarAds.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-200">
+              {leftSidebarAds.map((ad) => (
+                <div
+                  key={ad.id}
+                  className="bg-white border border-slate-200 rounded-lg p-1.5 space-y-1 shadow-sm"
+                >
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                    जाहिरात
+                  </p>
+                  <div className="bg-slate-50/70 rounded p-1">
+                    {renderAdMedia(ad, 'max-h-56')}
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </aside>
 
-        <div className="flex-1 overflow-auto p-3 sm:p-4 flex justify-center items-start relative min-w-0">
+        <div className="flex-1 overflow-auto no-scrollbar p-3 sm:p-4 flex justify-center items-start relative min-w-0">
           {pages.length > 1 && (
             <>
               <button
@@ -483,6 +575,7 @@ export default function ReaderPage() {
               ref={imgRef}
               src={currentPage.dataUrl}
               alt={currentPage.title}
+              crossOrigin="anonymous"
               onLoad={handleMainImageLoad}
               className={
                 zoom === 1
@@ -513,22 +606,45 @@ export default function ReaderPage() {
         </div>
 
         {rightSidebarAds.length > 0 && (
-          <aside className="hidden lg:flex flex-col gap-3 w-72 bg-white border-l border-slate-200 p-3 overflow-y-auto shrink-0">
+          <aside className="hidden lg:flex flex-col gap-3 w-72 bg-white border-l border-slate-200 p-3 shrink-0 sticky top-20 self-start">
             {rightSidebarAds.map((ad) => (
               <div
                 key={ad.id}
-                className="bg-white border border-slate-200/80 rounded-lg p-2 space-y-1"
+                className="bg-white border border-slate-200 rounded-lg p-2 space-y-1 shadow-sm"
               >
-                <p className="text-[10px] font-medium text-slate-400 text-center">जाहिरात</p>
-                {renderAdMedia(ad, 'max-h-72')}
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                  जाहिरात
+                </p>
+                <div className="bg-slate-50/70 rounded p-1">
+                  {renderAdMedia(ad, 'max-h-72')}
+                </div>
               </div>
             ))}
           </aside>
         )}
       </div>
 
+      {/* Bottom Banner Ad Slot */}
+      {bottomBannerAds.length > 0 && (
+        <div className="max-w-7xl w-full mx-auto px-3 sm:px-4 pb-2.5 space-y-2">
+          {bottomBannerAds.map((ad) => (
+            <div
+              key={ad.id}
+              className="bg-white border border-slate-200 rounded-xl px-4 py-2 text-center shadow-sm"
+            >
+              <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                <span className="font-bold uppercase tracking-wider">जाहिरात</span>
+              </div>
+              <div className="bg-slate-50/70 rounded-lg py-1 px-2">
+                {renderAdMedia(ad, 'max-h-32')}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Bottom Edition Strip */}
-      <div className="bg-white border-t border-slate-200 px-3 py-2 overflow-x-auto">
+      <div className="bg-white border-t border-slate-200 px-3 py-2 overflow-x-auto no-scrollbar">
         <div className="max-w-7xl mx-auto flex items-center gap-2.5">
           {EDITION_OPTIONS.map((ed) => {
             const edPages = getEditionPages(ed.id, selectedDate) || [];
@@ -584,7 +700,7 @@ export default function ReaderPage() {
                 <X size={20} />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-5 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4 bg-[#F4F5F7]">
+            <div className="flex-1 overflow-y-auto no-scrollbar p-5 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4 bg-[#F4F5F7]">
               {pages.map((p, idx) => (
                 <div
                   key={idx}

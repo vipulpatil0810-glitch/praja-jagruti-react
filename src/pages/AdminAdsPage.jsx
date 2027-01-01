@@ -36,9 +36,9 @@ export default function AdminAdsPage() {
     clientName: '',
     phone: '',
     adType: 'Image',
-    placement: 'Right Sidebar',
+    placement: 'Top Banner',
     durationDays: '7',
-    startDate: selectedDate || '2026-12-17',
+    startDate: selectedDate || '2026-12-30',
     amount: '',
     status: 'Active',
     mediaUrl: '',
@@ -102,7 +102,7 @@ export default function AdminAdsPage() {
   }
 
   const getAdHealth = (ad) => {
-    const start = new Date(ad.startDate);
+    const start = new Date(`${ad.startDate}T00:00:00`);
     const end = new Date(start);
     end.setDate(start.getDate() + Number(ad.durationDays || 1));
     const today = new Date();
@@ -121,7 +121,7 @@ export default function AdminAdsPage() {
   };
 
   const handleAdMediaChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -147,9 +147,9 @@ export default function AdminAdsPage() {
       clientName: '',
       phone: '',
       adType: 'Image',
-      placement: 'Right Sidebar',
+      placement: 'Top Banner',
       durationDays: '7',
-      startDate: selectedDate || '2026-12-17',
+      startDate: selectedDate || '2026-12-30',
       amount: '',
       status: 'Active',
       mediaUrl: '',
@@ -298,8 +298,10 @@ export default function AdminAdsPage() {
                 onChange={(e) => setAdForm({ ...adForm, placement: e.target.value })}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 font-bold text-red-700"
               >
-                <option value="Right Sidebar">उजवी बाजू (Right Sidebar)</option>
                 <option value="Top Banner">वरील बॅनर (Top Banner)</option>
+                <option value="Bottom Banner">खालचा बॅनर (Bottom Banner)</option>
+                <option value="Left Sidebar">डावी बाजू (Left Sidebar)</option>
+                <option value="Right Sidebar">उजवी बाजू (Right Sidebar)</option>
                 <option value="Article View">बातमी पॉपअप (Article View)</option>
               </select>
             </div>

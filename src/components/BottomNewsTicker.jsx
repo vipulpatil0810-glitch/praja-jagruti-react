@@ -10,6 +10,7 @@ export default function BottomNewsTicker() {
   const { getEditionPages, selectedDate, tickerNews = [] } = useEpaper();
   const [isPaused, setIsPaused] = useState(false);
   const [selectedNews, setSelectedNews] = useState(null);
+  const [manualOffset, setManualOffset] = useState(0);
 
   const nationalThumb = getEditionPages('national', selectedDate)?.[0]?.dataUrl;
   const puneThumb = getEditionPages('pune', selectedDate)?.[0]?.dataUrl;
@@ -23,9 +24,7 @@ export default function BottomNewsTicker() {
   const tickerPaused = isPaused || Boolean(selectedNews);
 
   const scrollByAmount = (delta) => {
-    const el = scrollWrapRef.current;
-    if (!el) return;
-    el.scrollBy({ left: delta, behavior: 'smooth' });
+    setManualOffset((prev) => prev - delta);
   };
 
   return (
@@ -49,6 +48,9 @@ export default function BottomNewsTicker() {
           .pj-ticker-track.is-paused {
             animation-play-state: paused;
           }
+          .pj-ticker-viewport::-webkit-scrollbar {
+            display: none;
+          }
         `}</style>
 
         <div className="max-w-7xl mx-auto px-2 py-1.5 flex items-center gap-2">
@@ -61,8 +63,15 @@ export default function BottomNewsTicker() {
             <ChevronLeft size={16} />
           </button>
 
-          <div ref={scrollWrapRef} className="flex-1 overflow-x-auto no-scrollbar">
-            <div className={`pj-ticker-track gap-2.5 ${tickerPaused ? 'is-paused' : ''}`}>
+          <div
+            ref={scrollWrapRef}
+            style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            className="pj-ticker-viewport flex-1 overflow-hidden"
+          >
+            <div
+              style={{ transform: manualOffset ? `translateX(${manualOffset}px)` : undefined }}
+              className={`pj-ticker-track gap-2.5 ${tickerPaused ? 'is-paused' : ''}`}
+            >
               {loopItems.map((item, idx) => {
                 const thumb =
                   item.imageUrl || fallbackThumbs[idx % Math.max(fallbackThumbs.length, 1)];
