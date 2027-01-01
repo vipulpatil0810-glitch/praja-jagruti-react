@@ -3,19 +3,18 @@ import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import jwt from 'jsonwebtoken';
-import rateLimit from 'express-rate-limit';
 import { pool } from './db.js';
 import 'dotenv/config';
+import { adminLoginHandler, loginLimiter, requireAdmin } from './auth.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-const JWT_SECRET = process.env.JWT_SECRET;
-const ADMIN_TOKEN_TTL = process.env.ADMIN_TOKEN_TTL || '12h';
-
-const allowedOrigins = (process.env.ALLOWED_ORIGIN || 'http://localhost:5173')
+const allowedOrigins = (
+  process.env.CLIENT_ORIGIN ||
+  process.env.ALLOWED_ORIGIN ||
+  'http://localhost:5173'
+)
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -28,6 +27,7 @@ app.use(
       }
       return callback(new Error('Not allowed by CORS'));
     },
+    credentials: true,
   })
 );
 app.use(express.json({ limit: '500mb' }));
@@ -39,54 +39,118 @@ const UPLOADS_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 app.use('/uploads', express.static(UPLOADS_DIR));
 
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { ok: false, error: 'Too many login attempts. Try again in 15 minutes.' },
-});
+// Auth routes (2FA TOTP + Password + JWT via ./auth.js)
+app.post('/api/auth/login', loginLimiter, adminLoginHandler);
+app.post('/api/admin/login', loginLimiter, adminLoginHandler);
 
-function requireAdmin(req, res, next) {
-  if (!JWT_SECRET) {
-    return res.status(500).json({ ok: false, error: 'JWT_SECRET is not configured' });
-  }
-
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-  if (!token) {
-    return res.status(401).json({ ok: false, error: 'Missing admin token' });
-  }
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    if (payload.role !== 'admin') {
-      return res.status(403).json({ ok: false, error: 'Forbidden' });
-    }
-    req.admin = payload;
-    return next();
-  } catch {
-    return res.status(401).json({ ok: false, error: 'Invalid or expired admin token' });
-  }
+// Latest News table init
+async function ensureLatestNewsTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS latest_news (
+      id VARCHAR(64) PRIMARY KEY,
+      category VARCHAR(80) NOT NULL,
+      title VARCHAR(300) NOT NULL,
+      summary TEXT NOT NULL,
+      content_json LONGTEXT NOT NULL,
+      image LONGTEXT,
+      date_label VARCHAR(80) NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
 }
 
-app.post('/api/admin/login', loginLimiter, (req, res) => {
-  const { password } = req.body || {};
-
-  if (!ADMIN_PASSWORD || !JWT_SECRET) {
-    return res.status(500).json({ ok: false, error: 'Server auth is not configured' });
+// Public: Sabhi ताज्या बातम्या
+app.get('/api/latest-news', async (_req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, category, title, summary, content_json, image, date_label
+       FROM latest_news
+       ORDER BY created_at DESC`
+    );
+    const items = rows.map((r) => {
+      let content = [];
+      try {
+        content = JSON.parse(r.content_json || '[]');
+      } catch {
+        content = [r.summary];
+      }
+      return {
+        id: r.id,
+        category: r.category,
+        title: r.title,
+        summary: r.summary,
+        content,
+        image: r.image || '',
+        date: r.date_label,
+      };
+    });
+    return res.json(items);
+  } catch (err) {
+    console.error('GET /api/latest-news error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to load latest news' });
   }
+});
 
-  if (!password || password !== ADMIN_PASSWORD) {
-    return res.status(401).json({ ok: false, error: 'Invalid admin password' });
+// Admin Protected: Nayi news post karo
+app.post('/api/latest-news', requireAdmin, async (req, res) => {
+  try {
+    const { id, category, title, summary, content, image, date } = req.body || {};
+    if (!title?.trim() || !summary?.trim()) {
+      return res.status(400).json({ ok: false, error: 'Title and summary are required.' });
+    }
+
+    const newsId = id || `live-${Date.now()}`;
+    const cleanCategory = (category || 'राष्ट्रीय').trim();
+    const contentArr = Array.isArray(content) && content.length ? content : [summary.trim()];
+    const dateLabel =
+      date ||
+      new Date().toLocaleString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+
+    await pool.query(
+      `INSERT INTO latest_news (id, category, title, summary, content_json, image, date_label)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newsId,
+        cleanCategory,
+        title.trim(),
+        summary.trim(),
+        JSON.stringify(contentArr),
+        image || '',
+        dateLabel,
+      ]
+    );
+
+    return res.status(201).json({
+      id: newsId,
+      category: cleanCategory,
+      title: title.trim(),
+      summary: summary.trim(),
+      content: contentArr,
+      image: image || '',
+      date: dateLabel,
+    });
+  } catch (err) {
+    console.error('POST /api/latest-news error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to save latest news' });
   }
+});
 
-  const token = jwt.sign({ role: 'admin' }, JWT_SECRET, {
-    expiresIn: ADMIN_TOKEN_TTL,
-  });
-
-  return res.json({ ok: true, token, expiresIn: ADMIN_TOKEN_TTL });
+// Admin Protected: News delete karo
+app.delete('/api/latest-news/:id', requireAdmin, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM latest_news WHERE id = ?', [req.params.id]);
+    return res.json({ ok: true, id: req.params.id });
+  } catch (err) {
+    console.error('DELETE /api/latest-news error:', err);
+    return res.status(500).json({ ok: false, error: 'Failed to delete latest news' });
+  }
 });
 
 app.post('/api/upload-pages', requireAdmin, async (req, res) => {
@@ -289,6 +353,13 @@ app.put('/api/settings/:key', requireAdmin, async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`TiDB API running on http://localhost:${PORT}`);
-});
+ensureLatestNewsTable()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`TiDB API running on http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to initialize latest_news table:', err);
+    process.exit(1);
+  });

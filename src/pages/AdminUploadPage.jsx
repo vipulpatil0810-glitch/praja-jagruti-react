@@ -23,6 +23,7 @@ import { ALL_EDITIONS } from '../data/editionsData';
 import { LATEST_NEWS_DATA } from '../data/latestNewsData';
 import { useEpaper } from '../context/EpaperContext';
 import { epaperApi } from '../services/epaperApi';
+import { latestNewsApi } from '../services/latestNewsApi';
 import { getAdminToken, loginAdmin, setAdminToken } from '../services/adminAuth';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -89,6 +90,7 @@ export default function AdminUploadPage() {
       return [];
     }
   });
+  const [isSubmittingNews, setIsSubmittingNews] = useState(false);
   const [hiddenDefaultIds, setHiddenDefaultIds] = useState(() => {
     try {
       const saved = localStorage.getItem('dpj_hidden_news_ids');
@@ -126,6 +128,27 @@ export default function AdminUploadPage() {
       handleLogout();
     }
   }, [syncError]);
+
+  useEffect(() => {
+    let active = true;
+    latestNewsApi
+      .list()
+      .then((rows) => {
+        if (!active || !Array.isArray(rows)) return;
+        setLiveNewsList(rows);
+        try {
+          localStorage.setItem('dpj_latest_news', JSON.stringify(rows));
+        } catch {
+          // ignore storage quota errors
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to fetch latest news from backend:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -383,9 +406,9 @@ export default function AdminUploadPage() {
     e.target.value = '';
   };
 
-  const handleAddLatestNews = (e) => {
+  const handleAddLatestNews = async (e) => {
     e.preventDefault();
-    if (!newsTitle.trim() || !newsSummary.trim()) return;
+    if (!newsTitle.trim() || !newsSummary.trim() || isSubmittingNews) return;
 
     const now = new Date();
     const formattedDate = now.toLocaleString('en-GB', {
@@ -411,20 +434,48 @@ export default function AdminUploadPage() {
         : [newsSummary.trim()],
     };
 
-    const updated = [newPost, ...liveNewsList];
-    setLiveNewsList(updated);
-    localStorage.setItem('dpj_latest_news', JSON.stringify(updated));
-
-    setNewsTitle('');
-    setNewsSummary('');
-    setNewsContent('');
-    setNewsImage('');
+    setIsSubmittingNews(true);
+    try {
+      const saved = await latestNewsApi.create(newPost);
+      const updated = [saved || newPost, ...liveNewsList];
+      setLiveNewsList(updated);
+      try {
+        localStorage.setItem('dpj_latest_news', JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+      setNewsTitle('');
+      setNewsSummary('');
+      setNewsContent('');
+      setNewsImage('');
+    } catch (err) {
+      if (err?.status === 401) {
+        handleLogout();
+        return;
+      }
+      alert(`बातमी सेव्ह करताना त्रुटी आली: ${err?.message || 'कृपया पुन्हा प्रयत्न करा.'}`);
+    } finally {
+      setIsSubmittingNews(false);
+    }
   };
 
-  const handleDeleteLiveNews = (id) => {
-    const updated = liveNewsList.filter((item) => item.id !== id);
-    setLiveNewsList(updated);
-    localStorage.setItem('dpj_latest_news', JSON.stringify(updated));
+  const handleDeleteLiveNews = async (id) => {
+    try {
+      await latestNewsApi.remove(id);
+      const updated = liveNewsList.filter((item) => item.id !== id);
+      setLiveNewsList(updated);
+      try {
+        localStorage.setItem('dpj_latest_news', JSON.stringify(updated));
+      } catch {
+        // ignore storage quota errors
+      }
+    } catch (err) {
+      if (err?.status === 401) {
+        handleLogout();
+        return;
+      }
+      alert(`बातमी डिलीट करताना त्रुटी आली: ${err?.message || 'कृपया पुन्हा प्रयत्न करा.'}`);
+    }
   };
 
   const handleHideDefaultNews = (id) => {
@@ -948,9 +999,10 @@ export default function AdminUploadPage() {
                 </label>
                 <button
                   type="submit"
-                  className="flex-1 bg-red-700 hover:bg-red-800 text-white font-bold px-4 py-2 rounded-lg"
+                  disabled={isSubmittingNews}
+                  className="flex-1 bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-bold px-4 py-2 rounded-lg"
                 >
-                  पोस्ट करा
+                  {isSubmittingNews ? 'सेव्ह होत आहे...' : 'पोस्ट करा'}
                 </button>
               </div>
             </form>
@@ -972,7 +1024,7 @@ export default function AdminUploadPage() {
                         <span className="text-red-700 mr-1">[{item.category}]</span>
                         {item.title}
                       </p>
-                      <p className="text-[11px] text-slate-400">{item.date} • Live</p>
+                      <p className="text-[11px] text-slate-400">{item.date} • Live (TiDB)</p>
                     </div>
                   </div>
                   <button

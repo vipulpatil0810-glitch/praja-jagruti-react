@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Flame, ChevronRight, ChevronLeft, X, ExternalLink } from 'lucide-react';
 import { LATEST_NEWS_DATA } from '../data/latestNewsData';
 import { useEpaper } from '../context/EpaperContext';
+import { latestNewsApi } from '../services/latestNewsApi';
 import AdSlot, { getAdForSlot } from '../components/AdSlot';
 
 const CATEGORIES = [
@@ -14,25 +15,57 @@ const CATEGORIES = [
   'पुणे मेन',
 ];
 
+function getCachedNews() {
+  try {
+    const saved = localStorage.getItem('dpj_latest_news');
+    const hidden = JSON.parse(localStorage.getItem('dpj_hidden_news_ids') || '[]');
+    const parsed = saved ? JSON.parse(saved) : [];
+    const defaults = LATEST_NEWS_DATA.filter((item) => !hidden.includes(item.id));
+    return [...parsed, ...defaults];
+  } catch {
+    return LATEST_NEWS_DATA;
+  }
+}
+
 export default function LatestNewsPage() {
   const navigate = useNavigate();
   const { adsList = [] } = useEpaper();
   const [activeCategory, setActiveCategory] = useState('सर्व');
+  const [allNews, setAllNews] = useState(getCachedNews);
 
   // प्रजा Shorts Popup Slider State
   const [isShortsOpen, setIsShortsOpen] = useState(false);
   const [shortsIndex, setShortsIndex] = useState(0);
 
-  const allNews = useMemo(() => {
-    try {
-      const saved = localStorage.getItem('dpj_latest_news');
-      const hidden = JSON.parse(localStorage.getItem('dpj_hidden_news_ids') || '[]');
-      const parsed = saved ? JSON.parse(saved) : [];
-      const defaults = LATEST_NEWS_DATA.filter((item) => !hidden.includes(item.id));
-      return [...parsed, ...defaults];
-    } catch {
-      return LATEST_NEWS_DATA;
-    }
+  useEffect(() => {
+    let active = true;
+    latestNewsApi
+      .list()
+      .then((rows) => {
+        if (!active || !Array.isArray(rows)) return;
+        const hidden = (() => {
+          try {
+            return JSON.parse(localStorage.getItem('dpj_hidden_news_ids') || '[]');
+          } catch {
+            return [];
+          }
+        })();
+        const defaults = LATEST_NEWS_DATA.filter((item) => !hidden.includes(item.id));
+        const merged = [...rows, ...defaults];
+        setAllNews(merged);
+        try {
+          localStorage.setItem('dpj_latest_news', JSON.stringify(rows));
+        } catch {
+          // ignore storage quota errors
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load latest news:', err);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filteredNews =
