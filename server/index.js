@@ -15,26 +15,39 @@ import {
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
 
-const allowedOrigins = (
+const defaultOrigins = [
+  'https://praja-jagruti-react.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:3000',
+];
+
+const envOrigins = (
   process.env.CLIENT_ORIGIN ||
   process.env.ALLOWED_ORIGIN ||
-  'http://localhost:5173'
+  ''
 )
   .split(',')
-  .map((s) => s.trim())
+  .map((s) => s.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error('Not allowed by CORS'));
-    },
-    credentials: true,
-  })
-);
+const allowedOrigins = Array.from(new Set([...defaultOrigins, ...envOrigins]));
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    if (allowedOrigins.includes(cleanOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+};
+
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: '500mb' }));
 
 const __filename = fileURLToPath(import.meta.url);
@@ -171,6 +184,12 @@ app.post('/api/upload-pages', requireAdmin, async (req, res) => {
     const folder = path.join(UPLOADS_DIR, safeDoc);
     fs.mkdirSync(folder, { recursive: true });
 
+    const baseUrl = (
+      process.env.PUBLIC_BASE_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      `${req.protocol}://${req.get('host')}`
+    ).replace(/\/+$/, '');
+
     const savedPages = pages.map((page, idx) => {
       const dataUrl = page?.dataUrl || '';
       const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/i);
@@ -191,7 +210,7 @@ app.post('/api/upload-pages', requireAdmin, async (req, res) => {
 
       return {
         title: page?.title || `पान ${idx + 1}`,
-        dataUrl: `http://localhost:${PORT}/uploads/${safeDoc}/${fileName}`,
+        dataUrl: `${baseUrl}/uploads/${safeDoc}/${fileName}`,
         hotspots: page?.hotspots || [],
       };
     });
