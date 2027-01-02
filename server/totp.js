@@ -68,7 +68,12 @@ export function generateTotpCode(secret, { step = 30, digits = 6, timestampMs = 
   return String(otp).padStart(digits, '0');
 }
 
-export function verifyTotpCode(code, secret, { window = 1, step = 30, digits = 6 } = {}) {
+export function getTotpRemainingSeconds(step = 30, timestampMs = Date.now()) {
+  const elapsed = Math.floor(timestampMs / 1000) % step;
+  return step - elapsed;
+}
+
+export function verifyTotpCode(code, secret, { window = 0, step = 30, digits = 6 } = {}) {
   const normalized = String(code || '').replace(/\D/g, '');
   if (!secret || normalized.length !== digits) return false;
 

@@ -24,7 +24,12 @@ import { LATEST_NEWS_DATA } from '../data/latestNewsData';
 import { useEpaper } from '../context/EpaperContext';
 import { epaperApi } from '../services/epaperApi';
 import { latestNewsApi } from '../services/latestNewsApi';
-import { getAdminToken, loginAdmin, setAdminToken } from '../services/adminAuth';
+import {
+  getAdminToken,
+  setAdminToken,
+  verifyAdminPassword,
+  verifyAdminOtp,
+} from '../services/adminAuth';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -33,6 +38,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 const HD_PDF_SCALE = 3.2;
 const HD_JPEG_QUALITY = 0.95;
+const MIN_OTP_SECONDS_LEFT = 2;
 
 const TABS = [
   { id: 'epaper', label: 'ई-पेपर अपलोड', icon: Upload },
@@ -64,10 +70,13 @@ export default function AdminUploadPage() {
   } = useEpaper();
 
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(getAdminToken()));
+  const [loginStep, setLoginStep] = useState('password'); // 'password' | 'otp'
+  const [challengeToken, setChallengeToken] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [totpInput, setTotpInput] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [otpSecLeft, setOtpSecLeft] = useState(() => 30 - (Math.floor(Date.now() / 1000) % 30));
   const [activeTab, setActiveTab] = useState('epaper');
   const [targetEdition, setTargetEdition] = useState('national');
   const [newHeadline, setNewHeadline] = useState('');
@@ -119,9 +128,22 @@ export default function AdminUploadPage() {
     setAdminToken(null);
     sessionStorage.removeItem('dpj_admin_auth');
     setIsAuthenticated(false);
+    setLoginStep('password');
+    setChallengeToken('');
     setPasswordInput('');
     setTotpInput('');
+    setLoginError('');
   };
+
+  useEffect(() => {
+    if (isAuthenticated || loginStep !== 'otp') return;
+    const updateTimer = () => {
+      setOtpSecLeft(30 - (Math.floor(Date.now() / 1000) % 30));
+    };
+    updateTimer();
+    const id = setInterval(updateTimer, 500);
+    return () => clearInterval(id);
+  }, [isAuthenticated, loginStep]);
 
   useEffect(() => {
     if (syncError && syncError.toLowerCase().includes('session expired')) {
@@ -150,35 +172,87 @@ export default function AdminUploadPage() {
     };
   }, []);
 
-  const handleLogin = async (e) => {
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
-    const cleanTotp = totpInput.replace(/\D/g, '').trim();
-    if (cleanTotp.length !== 6) {
-      setLoginError('Authenticator app मधील ६-अंकी OTP टाका.');
+    if (!passwordInput.trim()) {
+      setLoginError('कृपया Admin पासवर्ड टाका.');
       return;
     }
 
     setIsLoggingIn(true);
     setLoginError('');
     try {
-      await loginAdmin(passwordInput, cleanTotp);
+      const data = await verifyAdminPassword(passwordInput);
+      if (data?.requiresOtp && data?.challengeToken) {
+        setChallengeToken(data.challengeToken);
+        setPasswordInput('');
+        setTotpInput('');
+        setLoginStep('otp');
+      } else {
+        setIsAuthenticated(true);
+        setPasswordInput('');
+        setTotpInput('');
+      }
+    } catch (err) {
+      setLoginError(err?.message || 'चुकीचा पासवर्ड! कृपया पुन्हा प्रयत्न करा.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleOtpSubmit = async (e) => {
+    e.preventDefault();
+
+    const remainingSec = 30 - (Math.floor(Date.now() / 1000) % 30);
+    if (remainingSec <= MIN_OTP_SECONDS_LEFT) {
+      return; // Silent ignore: no API call, no error message
+    }
+
+    const cleanTotp = totpInput.replace(/\D/g, '').trim();
+    if (cleanTotp.length !== 6) {
+      setLoginError('Authenticator app मधील ६-अंकी OTP टाका.');
+      return;
+    }
+
+    if (!challengeToken) {
+      setLoginStep('password');
+      setLoginError('सेशन संपले. कृपया पासवर्ड पुन्हा टाका.');
+      return;
+    }
+
+    setIsLoggingIn(true);
+    setLoginError('');
+    try {
+      const res = await verifyAdminOtp(challengeToken, cleanTotp);
+      if (!res) return;
       setIsAuthenticated(true);
-      setPasswordInput('');
+      setChallengeToken('');
       setTotpInput('');
+      setLoginStep('password');
     } catch (err) {
       setAdminToken(null);
-      setIsAuthenticated(false);
-      setLoginError(err?.message || 'चुकीचा पासवर्ड किंवा OTP! कृपया पुन्हा प्रयत्न करा.');
+      const msg = err?.message || 'चुकीचा किंवा कालबाह्य OTP! कृपया पुन्हा प्रयत्न करा.';
+      setLoginError(msg);
+      setTotpInput('');
+      if (
+        msg.toLowerCase().includes('session expired') ||
+        msg.toLowerCase().includes('invalid login session')
+      ) {
+        setChallengeToken('');
+        setLoginStep('password');
+      }
     } finally {
       setIsLoggingIn(false);
     }
   };
 
   if (!isAuthenticated) {
+    const isOtpLocked = loginStep === 'otp' && otpSecLeft <= MIN_OTP_SECONDS_LEFT;
+
     return (
       <main className="min-h-screen bg-slate-100 flex items-center justify-center px-4 py-12">
         <form
-          onSubmit={handleLogin}
+          onSubmit={loginStep === 'password' ? handlePasswordSubmit : handleOtpSubmit}
           className="bg-white border border-slate-200 rounded-2xl shadow-lg max-w-sm w-full p-6 space-y-4"
         >
           <div className="text-center">
@@ -187,49 +261,78 @@ export default function AdminUploadPage() {
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">दैनिक प्रजा जागृती</h2>
             <p className="text-xs text-slate-500 mt-1">
-              फक्त अधिकृत पब्लिशर (Admin 2FA) लॉगिन
+              {loginStep === 'password'
+                ? 'पायरी १/२: Admin पासवर्ड टाका'
+                : 'पायरी २/२: Authenticator OTP (6 digits)'}
             </p>
           </div>
+
           <div className="space-y-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Admin पासवर्ड</label>
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="पासवर्ड टाका..."
-                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-red-700"
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Authenticator OTP (6 digits)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={totpInput}
-                onChange={(e) => setTotpInput(e.target.value.replace(/\D/g, ''))}
-                placeholder="123456"
-                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-mono font-bold tracking-[0.35em] text-center focus:outline-none focus:border-red-700"
-                required
-              />
-            </div>
+            {loginStep === 'password' ? (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Admin पासवर्ड</label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="पासवर्ड टाका..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-red-700"
+                  autoFocus
+                  required
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Authenticator OTP (6 digits)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={totpInput}
+                  onChange={(e) => setTotpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-sm font-mono font-bold tracking-[0.35em] text-center focus:outline-none focus:border-red-700"
+                  autoFocus
+                  required
+                />
+              </div>
+            )}
+
             {loginError && (
               <p className="text-xs text-red-600 font-semibold mt-1">{loginError}</p>
             )}
           </div>
+
           <button
             type="submit"
-            disabled={isLoggingIn}
+            disabled={isLoggingIn || isOtpLocked}
             className="w-full bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg text-xs transition"
           >
-            {isLoggingIn ? 'तपासत आहे...' : 'स्टुडिओ उघडा (Login)'}
+            {isLoggingIn
+              ? 'तपासत आहे...'
+              : loginStep === 'password'
+              ? 'पुढे जा (Next)'
+              : 'स्टुडिओ उघडा (Login)'}
           </button>
+
+          {loginStep === 'otp' && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoginStep('password');
+                setChallengeToken('');
+                setTotpInput('');
+                setLoginError('');
+              }}
+              className="w-full text-xs text-slate-500 hover:text-slate-700 font-semibold"
+            >
+              ← पासवर्ड पुन्हा टाका
+            </button>
+          )}
         </form>
       </main>
     );

@@ -5,7 +5,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool } from './db.js';
 import 'dotenv/config';
-import { adminLoginHandler, loginLimiter, requireAdmin } from './auth.js';
+import {
+  adminLoginHandler,
+  adminPasswordStepHandler,
+  loginLimiter,
+  requireAdmin,
+} from './auth.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -39,7 +44,9 @@ const UPLOADS_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 app.use('/uploads', express.static(UPLOADS_DIR));
 
-// Auth routes (2FA TOTP + Password + JWT via ./auth.js)
+// Auth routes (2-step Password -> TOTP + JWT via ./auth.js)
+app.post('/api/auth/login/password', loginLimiter, adminPasswordStepHandler);
+app.post('/api/admin/login/password', loginLimiter, adminPasswordStepHandler);
 app.post('/api/auth/login', loginLimiter, adminLoginHandler);
 app.post('/api/admin/login', loginLimiter, adminLoginHandler);
 
