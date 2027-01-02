@@ -19,5 +19,8 @@
     "mysql2": "^3.27.0",
     "otplib": "^13.6.0",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "qrcode-terminal": "^0.12.0"
   }
 }

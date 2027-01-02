@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { jsPDF } from 'jspdf';
 import {
   Download,
   ZoomIn,
@@ -18,6 +19,22 @@ import { useEpaper } from '../context/EpaperContext';
 import { getAdsForSlot } from '../components/AdSlot';
 
 const EDITION_OPTIONS = editionsData.READER_EDITIONS || editionsData.ALL_EDITIONS || [];
+
+function loadImageWithCors(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = (err) => reject(err);
+    img.src = src;
+  });
+}
+
+function detectImageFormat(src = '') {
+  if (/^data:image\/png/i.test(src) || /\.png(\?|$)/i.test(src)) return 'PNG';
+  if (/^data:image\/webp/i.test(src) || /\.webp(\?|$)/i.test(src)) return 'WEBP';
+  return 'JPEG';
+}
 
 export default function ReaderPage() {
   const { editionId = 'national' } = useParams();
@@ -40,8 +57,10 @@ export default function ReaderPage() {
   const [activeSpotId, setActiveSpotId] = useState(null);
   const [copied, setCopied] = useState(false);
   const [showThumbGrid, setShowThumbGrid] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const imgRef = useRef(null);
+  const clipRef = useRef(null);
   const openedFromQueryRef = useRef(false);
 
   const currentPage = pages[pageIdx] || pages[0];
@@ -223,6 +242,132 @@ export default function ReaderPage() {
     }
   };
 
+  const handleDownloadFullPdf = async () => {
+    if (!pages.length || downloadingPdf) return;
+    setDownloadingPdf(true);
+
+    try {
+      let pdf = null;
+      let addedPages = 0;
+
+      for (let i = 0; i < pages.length; i += 1) {
+        const src = pages[i]?.dataUrl || pages[i]?.imageUrl || '';
+        if (!src) continue;
+
+        try {
+          const img = await loadImageWithCors(src);
+          const w = img.naturalWidth || img.width || 1240;
+          const h = img.naturalHeight || img.height || 1754;
+          const orientation = w > h ? 'landscape' : 'portrait';
+
+          if (!pdf) {
+            pdf = new jsPDF({
+              orientation,
+              unit: 'px',
+              format: [w, h],
+              hotfixes: ['px_scaling'],
+            });
+          } else {
+            pdf.addPage([w, h], orientation);
+          }
+
+          pdf.addImage(img, detectImageFormat(src), 0, 0, w, h, undefined, 'FAST');
+          addedPages += 1;
+        } catch (pageErr) {
+          console.warn(`Skipping page ${i + 1} in PDF:`, pageErr);
+        }
+      }
+
+      if (!pdf || addedPages === 0) {
+        alert('PDF banane ke liye koi page image load nahi ho saki.');
+        return;
+      }
+
+      const datePart = selectedDate || 'edition';
+      const fileName = `praja-jagruti-${editionId}-${datePart}.pdf`.replace(
+        /[^a-zA-Z0-9._-]/g,
+        '_'
+      );
+      pdf.save(fileName);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handlePrintSelectedClip = () => {
+    const src = clippedImage;
+    if (!src) return;
+
+    const printWin = window.open('', '_blank', 'width=900,height=700');
+    if (!printWin) {
+      window.print();
+      return;
+    }
+
+    const rect = clipRef.current?.getBoundingClientRect();
+    const maxWidth = rect?.width ? `${Math.round(rect.width)}px` : '100%';
+
+    printWin.document.open();
+    printWin.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${popupTitle} - Print</title>
+          <style>
+            * { box-sizing: border-box; }
+            html, body {
+              margin: 0;
+              padding: 12px;
+              background: #ffffff;
+              display: flex;
+              justify-content: center;
+              align-items: flex-start;
+            }
+            .clip-wrap {
+              width: 100%;
+              max-width: ${maxWidth};
+              text-align: center;
+            }
+            img {
+              max-width: 100%;
+              height: auto;
+              display: block;
+              margin: 0 auto;
+            }
+            @media print {
+              body { padding: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="clip-wrap">
+            <img id="clip-img" src="${src}" alt="${popupTitle}" />
+          </div>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+
+    const finishPrint = () => {
+      printWin.focus();
+      printWin.print();
+      printWin.close();
+    };
+
+    const targetImg = printWin.document.getElementById('clip-img');
+    if (!targetImg) {
+      setTimeout(finishPrint, 150);
+      return;
+    }
+    if (targetImg.complete) {
+      setTimeout(finishPrint, 150);
+    } else {
+      targetImg.addEventListener('load', () => setTimeout(finishPrint, 150), { once: true });
+      targetImg.addEventListener('error', () => setTimeout(finishPrint, 150), { once: true });
+    }
+  };
+
   if (!currentPage) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F4F5F7]">
@@ -313,7 +458,8 @@ export default function ReaderPage() {
               Download
             </a>
             <button
-              onClick={() => window.print()}
+              type="button"
+              onClick={handlePrintSelectedClip}
               className="bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 text-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition"
             >
               <Printer size={14} />
@@ -332,7 +478,10 @@ export default function ReaderPage() {
         <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-6">
           <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-9 flex flex-col items-center gap-5 min-w-0">
-              <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-3 sm:p-5 max-w-4xl w-fit mx-auto overflow-hidden">
+              <div
+                ref={clipRef}
+                className="bg-white border border-slate-200 shadow-sm rounded-xl p-3 sm:p-5 max-w-4xl w-fit mx-auto overflow-hidden"
+              >
                 <img
                   src={clippedImage}
                   alt={popupTitle}
@@ -464,14 +613,17 @@ export default function ReaderPage() {
               <ZoomIn size={15} />
             </button>
 
-            <a
-              href={currentPage.dataUrl}
-              download={`praja-jagruti-page-${pageIdx + 1}.png`}
-              className="bg-[#DC2626] hover:bg-red-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap transition"
+            <button
+              type="button"
+              onClick={handleDownloadFullPdf}
+              disabled={downloadingPdf || !pages.length}
+              className="bg-[#DC2626] hover:bg-red-700 disabled:opacity-60 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap transition"
             >
               <Download size={14} />
-              <span className="hidden sm:inline">Download</span>
-            </a>
+              <span className="hidden sm:inline">
+                {downloadingPdf ? 'PDF...' : 'Download'}
+              </span>
+            </button>
           </div>
         </div>
       </div>
